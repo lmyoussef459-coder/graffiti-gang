@@ -315,6 +315,10 @@
   #onlineScr .btn.cyan{background:var(--cyan);color:#000;}
   #onlineScr .btn.cyan:hover{background:#00cfee;}
 
+
+  @keyframes spin{to{transform:rotate(360deg);}}
+  .ol-spinner{font-size:2.5rem;animation:spin 1s linear infinite;display:inline-block;color:var(--cyan);}
+
 </style>
 </head>
 <body>
@@ -517,7 +521,7 @@
     <div class="mode-card online" id="modeOnline">
       <div class="mc-icon">🌐</div>
       <div class="mc-title">ONLINE</div>
-      <div class="mc-sub">1 vs 1 online</div>
+      <div class="mc-sub">Quick Match 1v1</div>
     </div>
     <div class="mode-card" id="modeBack" style="border-color:rgba(255,255,255,.08);justify-content:center;">
       <div class="mc-icon" style="font-size:1.3rem;">←</div>
@@ -535,17 +539,27 @@
     <span class="g1">ONLINE</span> <span class="g2">MODE</span>
   </div>
   <div class="ol-box">
-    <!-- HOST -->
-    <button class="btn cyan" id="olHostBtn">🎮 HOST A GAME</button>
-    <div id="olRoomDisplay" style="display:none;text-align:center;">
-      <div style="font-size:.72rem;color:var(--grime);letter-spacing:2px;margin-bottom:6px;">SHARE THIS CODE</div>
-      <div id="olRoomCode" style="font-family:'Bebas Neue',Arial;font-size:2.6rem;color:var(--gold);letter-spacing:8px;"></div>
-      <div style="font-size:.65rem;color:rgba(255,255,255,.4);margin-top:4px;">Waiting for opponent…</div>
+    <div id="olIdleView">
+      <button class="btn cyan" id="olQuickBtn" style="width:100%;font-size:1.1rem;">⚡ QUICK MATCH</button>
+      <div style="font-size:.68rem;color:rgba(255,255,255,.35);text-align:center;margin-top:8px;">
+        Find an opponent instantly
+      </div>
     </div>
-    <div class="ol-or">— OR —</div>
-    <!-- JOIN -->
-    <input class="ol-input" id="olCodeInput" maxlength="4" placeholder="Enter room code" autocomplete="off"/>
-    <button class="btn sec" id="olJoinBtn">🌐 JOIN GAME</button>
+    <div id="olSearchView" style="display:none;text-align:center;">
+      <div class="ol-spinner">◐</div>
+      <div style="font-family:'Bebas Neue',Arial;font-size:1.4rem;letter-spacing:3px;margin:10px 0 4px;">
+        SEARCHING FOR OPPONENT
+      </div>
+      <div id="olSearchTime" style="font-size:.7rem;color:var(--grime);">0s</div>
+      <button class="btn sec" id="olCancelBtn" style="margin-top:16px;padding:8px 24px;font-size:.85rem;">Cancel</button>
+    </div>
+    <div id="olFoundView" style="display:none;text-align:center;">
+      <div style="font-size:2rem;">🎮</div>
+      <div style="font-family:'Bebas Neue',Arial;font-size:1.6rem;letter-spacing:3px;color:var(--gold);margin:8px 0;">
+        OPPONENT FOUND!
+      </div>
+      <div style="font-size:.75rem;color:var(--cyan);">Starting game…</div>
+    </div>
     <div class="ol-status" id="olStatus"></div>
   </div>
   <button class="btn sec" id="olBackBtn" style="margin-top:12px;max-width:200px;align-self:center;">← BACK</button>
@@ -1229,105 +1243,122 @@ const AI={
 
 /* ====================== ONLINE MULTIPLAYER ====================== */
 const Online = (function(){
-  let ws = null;
-  let role = null;      // 'host' | 'guest'
-  let roomCode = null;
-  const WS_URL = 'ws://localhost:3000';
+  // ── Change this to your Render URL after deploying ──
+  const WS_URL = 'wss://graffiti-gang.onrender.com';
+
+  let ws        = null;
+  let role      = null;   // 'host' | 'guest'
+  let searching = false;
+  let searchTimer = null;
+  let searchSecs  = 0;
 
   function setStatus(msg, isErr=false){
-    const el = document.getElementById('olStatus');
-    if(el){ el.textContent = msg; el.className = 'ol-status' + (isErr?' err':''); }
+    const el=document.getElementById('olStatus');
+    if(el){el.textContent=msg;el.className='ol-status'+(isErr?' err':'');}
+  }
+  function showView(id){
+    ['olIdleView','olSearchView','olFoundView'].forEach(v=>{
+      const el=document.getElementById(v);
+      if(el) el.style.display = v===id?'block':'none';
+    });
   }
 
-  function connect(onOpen){
+  function connect(){
     ws = new WebSocket(WS_URL);
-    ws.onopen = onOpen;
-    ws.onerror = ()=>{ setStatus('Cannot reach server. Is it running?', true); };
+    ws.onopen = ()=>{
+      ws.send(JSON.stringify({type:'queue'}));
+      startSearchTimer();
+    };
+    ws.onerror = ()=>{ setStatus('Cannot reach server!',true); showView('olIdleView'); };
     ws.onclose = ()=>{ if(G.state==='playing') showAnn('Connection lost!'); };
     ws.onmessage = (ev)=>{
-      let msg;
-      try{ msg = JSON.parse(ev.data); } catch{ return; }
+      let msg; try{msg=JSON.parse(ev.data);}catch{return;}
       handleMsg(msg);
     };
   }
 
-  function send(obj){ if(ws && ws.readyState===1) ws.send(JSON.stringify(obj)); }
+  function startSearchTimer(){
+    searchSecs=0;
+    clearInterval(searchTimer);
+    searchTimer=setInterval(()=>{
+      searchSecs++;
+      const el=document.getElementById('olSearchTime');
+      if(el) el.textContent=searchSecs+'s';
+    },1000);
+  }
+
+  function send(obj){ if(ws&&ws.readyState===1) ws.send(JSON.stringify(obj)); }
 
   function handleMsg(msg){
     switch(msg.type){
-      case 'room_created':
-        roomCode = msg.code;
-        document.getElementById('olRoomCode').textContent = msg.code;
-        document.getElementById('olRoomDisplay').style.display = 'block';
-        setStatus('Waiting for opponent…');
+      case 'waiting':
+        showView('olSearchView');
+        setStatus('');
         break;
       case 'game_start':
-        setStatus('Opponent found! Starting…');
-        gameMode = 'online';
-        Online.myRole = role;
-        setTimeout(()=>{ G.start(); }, 800);
+        clearInterval(searchTimer);
+        role = msg.role;
+        Online.myRole = msg.role;
+        showView('olFoundView');
+        gameMode='online';
+        setTimeout(()=>{ G.start(); },900);
         break;
       case 'input':
-        // Apply remote player inputs to the correct player
-        if(msg.keys){ Online.remoteKeys = msg.keys; }
-        if(msg.fire){ Online.pendingFire = msg.fire; }
-        if(msg.spray){ Online.pendingSpray = true; }
+        if(msg.keys)  Online.remoteKeys   = msg.keys;
+        if(msg.fire)  Online.pendingFire  = msg.fire;
+        if(msg.spray) Online.pendingSpray = true;
         break;
       case 'error':
-        setStatus(msg.msg || 'Error', true);
+        setStatus(msg.msg||'Error',true);
+        showView('olIdleView');
         break;
     }
   }
 
-  function host(){
-    setStatus('Connecting…');
-    role = 'host';
-    connect(()=>{
-      send({ type: 'host' });
-    });
+  function quickMatch(){
+    if(searching) return;
+    searching=true;
+    showView('olSearchView');
+    connect();
   }
 
-  function join(code){
-    if(!code || code.length < 4){ setStatus('Enter a 4-letter code!', true); return; }
-    setStatus('Joining…');
-    role = 'guest';
-    roomCode = code.toUpperCase();
-    connect(()=>{
-      send({ type: 'join', code: roomCode });
-    });
+  function cancel(){
+    searching=false;
+    clearInterval(searchTimer);
+    if(ws){ws.close();ws=null;}
+    showView('olIdleView');
+    setStatus('');
   }
 
-  function sendInput(keys, fireEvt, sprayEvt){
-    send({ type:'input', keys, fire: fireEvt||null, spray: sprayEvt||false });
+  function sendInput(keys,fireEvt,sprayEvt){
+    send({type:'input',keys,fire:fireEvt||null,spray:sprayEvt||false});
   }
 
   function disconnect(){
-    if(ws){ ws.close(); ws=null; }
-    role=null; roomCode=null;
+    searching=false;
+    clearInterval(searchTimer);
+    if(ws){ws.close();ws=null;}
+    role=null;
     Online.remoteKeys={};
     Online.pendingFire=null;
     Online.pendingSpray=false;
+    showView('olIdleView');
+    setStatus('');
   }
 
-  return { host, join, sendInput, disconnect,
-    get role(){ return role; },
-    remoteKeys: {}, pendingFire: null, pendingSpray: false, myRole: null };
+  return { quickMatch, cancel, sendInput, disconnect,
+    get role(){return role;},
+    remoteKeys:{}, pendingFire:null, pendingSpray:false, myRole:null };
 })();
 
 // Wire online lobby buttons
 (function(){
-  const hostBtn = document.getElementById('olHostBtn');
-  const joinBtn = document.getElementById('olJoinBtn');
-  const backBtn = document.getElementById('olBackBtn');
-  const codeInput = document.getElementById('olCodeInput');
-
-  if(hostBtn) hostBtn.addEventListener('click',()=>{ Audio.init(); Online.host(); });
-  if(joinBtn) joinBtn.addEventListener('click',()=>{ Audio.init(); Online.join(codeInput.value.trim()); });
-  if(backBtn) backBtn.addEventListener('click',()=>{ Online.disconnect(); showScreen('modeScr'); });
-  if(codeInput){
-    codeInput.addEventListener('input',()=>{ codeInput.value=codeInput.value.toUpperCase(); });
-    codeInput.addEventListener('keydown',(e)=>{ if(e.key==='Enter') Online.join(codeInput.value.trim()); });
-  }
+  const quickBtn  = document.getElementById('olQuickBtn');
+  const cancelBtn = document.getElementById('olCancelBtn');
+  const backBtn   = document.getElementById('olBackBtn');
+  if(quickBtn)  quickBtn.addEventListener('click', ()=>{ Audio.init(); Online.quickMatch(); });
+  if(cancelBtn) cancelBtn.addEventListener('click', ()=>{ Online.cancel(); });
+  if(backBtn)   backBtn.addEventListener('click',  ()=>{ Online.disconnect(); showScreen('modeScr'); });
 })();
 
 /* ====================== INPUT (keyboard) ====================== */
